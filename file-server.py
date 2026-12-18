@@ -16,6 +16,37 @@ from urllib.parse import unquote, urlparse, parse_qs
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8796
 
+SEARCH_DIRS = [
+    "/Users/dickphilipp/Documents/xx/xx",
+    "/Users/dickphilipp/Documents/xx/xx/src",
+    "/Users/dickphilipp/Documents/phone-bridge",
+    "/Users/dickphilipp/Documents/tampermonkey-scripts",
+]
+SEARCH_ROOT = "/Users/dickphilipp/Documents"
+SEARCH_MAX_DEPTH = 3
+
+
+def find_local(token):
+    """Resolve a bare/relative path token to an existing file."""
+    token = token.lstrip("/")
+    candidates = [os.path.join(d, token) for d in SEARCH_DIRS]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    # shallow fallback: locate basename under ~/Documents (depth <= 3)
+    base = os.path.basename(token)
+    for root, dirs, files in os.walk(SEARCH_ROOT):
+        depth = root[len(SEARCH_ROOT):].count(os.sep)
+        if depth >= SEARCH_MAX_DEPTH:
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        if base in files:
+            found = os.path.join(root, base)
+            if token == base or found.endswith(token.replace("/", os.sep)):
+                return found
+    return None
+
 
 def safe_fs_path(url_path):
     fs_path = os.path.normpath(os.path.join("/", unquote(url_path).lstrip("/")))
@@ -34,7 +65,28 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path.startswith("/__raw"):
             self.handle_raw()
             return
+        if self.path.startswith("/__find"):
+            self.handle_find()
+            return
         super().do_GET()
+
+    def handle_find(self):
+        p = parse_qs(urlparse(self.path).query).get("p", [""])[0]
+        if not p:
+            self.send_error(404)
+            return
+        found = find_local(p)
+        if not found:
+            self.send_error(404)
+            return
+        if found.endswith((".user.js", ".user.css")):
+            location = "/__raw?p=" + found
+        else:
+            location = found
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def handle_raw(self):
         p = parse_qs(urlparse(self.path).query).get("p", [""])[0]
